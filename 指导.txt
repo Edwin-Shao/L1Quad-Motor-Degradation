@@ -9,17 +9,17 @@ PX4 v1.17.0 L1 控制器最简操作指导
 
 当前失效模式：
 
-- L1 Failure：基于 Position，关闭 Motor 1，保持位置和高度，释放偏航。
-- L1 Altitude Failure：基于 Altitude，关闭 Motor 1；摇杆控制横滚/俯仰，
-  油门控制升降，释放偏航，不保持水平位置。
+- L1 Failure：基于 Position，按参数削弱 Motor 1，保持位置、高度和偏航。
+- L1 Altitude Failure：基于 Altitude，按参数削弱 Motor 1；摇杆控制横滚/
+  俯仰，油门控制升降，保持偏航，不保持水平位置。
 
-HITL 已验证：普通悬停、两种失效模式切换、Motor 1 停转、拨回普通模式
-后电机恢复。其中 L1 Altitude Failure 已验证切换后不会锁桨并能保持高度。
+旧版 HITL 已验证完全停机模式。本版改为百分比动力削弱，默认 Motor 1
+保留80%推力，需要重新完成 HITL 验证。
 
 工程目录：
 
-  SITL: /home/edwin/PX4-Autopilot-v1.17.0
-  HITL: /home/edwin/PX4-Autopilot-v1.17.0-HITL
+  SITL: /home/edwin/UNNC/L1Quad-Motor-Degradation/PX4-Autopilot-v1.17.0
+  HITL: /home/edwin/UNNC/L1Quad/PX4-Autopilot-v1.17.0-HITL
 
 本指导用于 Gazebo SITL 和拆除螺旋桨后的 SIH/HITL 测试，
 不要用于安装螺旋桨的真实飞机。
@@ -330,8 +330,7 @@ param show SIH_T_TAU
 param show SIH_L_ROLL
 param show SIH_L_PITCH
 param show THR_MDL_FAC
-param show SYS_FAILURE_EN
-param show CA_FAILURE_MODE
+param show L1_MOT1_SCALE
 
 当前使用：
 
@@ -346,8 +345,7 @@ SIH_T_TAU = 0.02
 SIH_L_ROLL = 0.175
 SIH_L_PITCH = 0.131
 THR_MDL_FAC = 0
-SYS_FAILURE_EN = 1
-CA_FAILURE_MODE = 1
+L1_MOT1_SCALE = 0.8
 
 质量和惯量来自原 L1Quad 的 REAL_OR_SITL=1 配置。SIH_T_MAX 根据
 原 L1Quad 真机电机曲线 F=0.0009251*w^2+0.021145*w 在 w=100
@@ -367,9 +365,9 @@ KV = [1.5, 0.9, 1.1]
 KR = [0.55, 0.35, 0.15]
 KO = [0.035, 0.03, 0.004]
 
-SYS_FAILURE_EN 是 PX4 的故障注入总开关。它从 0 改为 1 后必须重启
-飞控，FailureInjector 才会加载新值。飞控重启后，jMAVSim 通常也要
-关闭并按第一步重新启动。
+L1_MOT1_SCALE 表示 Motor 1 剩余推力：1.0 为100%，0.8 为80%，0.0
+为完全关闭。HITL 的 SIH 电机模型是线性模型，因此该比例直接乘到
+Motor 1 最终输出，不使用 Gazebo 分支的平方根换算。
 
 
 3. 配置两个 L1 失效飞行模式
@@ -394,8 +392,7 @@ SYS_FAILURE_EN 是 PX4 的故障注入总开关。它从 0 改为 1 后必须重
 
 - 启动 l1_adaptive_control
 - 启用 RC 高度输入
-- 设置 SYS_FAILURE_EN = 1
-- 设置 CA_FAILURE_MODE = 1
+- 默认设置 L1_MOT1_SCALE = 0.8
 - 保持 mc_rate_control 运行，并在切入失效模式时自动交接输出
 
 正常切换模式不需要在 pxh> 或 QGC Console 输入命令。L1 在 Position
@@ -420,10 +417,9 @@ L1 Failure。
 预期现象：
 
 - L1 从切换瞬间的当前位置接管。
-- Motor 1 停转。
-- 控制器放弃偏航控制，飞机会持续旋转。
-- 当前 HITL 参数已验证可以基本保持高度。
-- 拨回 Position 后 Motor 1 自动恢复，PX4 原控制器重新接管。
+- Motor 1 保留 L1_MOT1_SCALE 指定的推力，默认80%。
+- 控制器继续保持偏航，不应持续旋转。
+- 拨回 Position 后 Motor 1 自动恢复100%，PX4 原控制器重新接管。
 
 禁止在 L1 Failure 模式下解锁。如果姿态快速恶化，立即拨回
 Position，然后降低油门、降落并锁定。
@@ -437,8 +433,8 @@ Position，然后降低油门、降落并锁定。
 5. 油门在中位附近时保持高度，上下移动油门控制升降。
 6. 测试结束立即拨回 Position。
 
-两种模式都会关闭 Motor 1 并释放偏航，因此模型持续旋转是预期现象。
-第一次测试高度失效时只做小幅、短时间操纵。
+两种模式都会按比例削弱 Motor 1，并继续保持偏航。第一次测试从
+L1_MOT1_SCALE = 0.8 开始，只做小幅、短时间操纵。
 
 
 6. 结束顺序
@@ -468,12 +464,12 @@ USB 重新枚举后 jMAVSim 可能不会自动重连。关闭 jMAVSim，重新�
 
 l1_adaptive_control status
 listener vehicle_status 1
-listener failure_detector_status 1
-param show SYS_FAILURE_EN
-param show CA_FAILURE_MODE
+param show L1_MOT1_SCALE
+control_allocator status
 
 L1 Failure 的 nav_state 应为 16；L1 Altitude Failure 的 nav_state
-应为 7。两个参数应为 1。如果 QGC 的 Flight Modes 中没有相应模式，
+应为 7。失效模式内 control_allocator 应显示 Motor 1 scaling active。
+如果 QGC 的 Flight Modes 中没有相应模式，
 说明尚未刷入包含该模式的新固件，或者 QGC 还没有重新加载参数元数据。
 
 模型翻倒后无法继续测试：

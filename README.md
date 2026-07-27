@@ -16,7 +16,8 @@ separate from the full PX4 source tree.
 - L1 adaptive geometric controller for PX4 v1.17.0.
 - Takeoff, hover and trajectory control.
 - RC, QGC Joystick and SITL keyboard input.
-- Motor 1 failure injection with yaw control released.
+- Configurable Motor 1 remaining thrust in HITL failure modes.
+- Yaw control retained during partial Motor 1 degradation.
 - `L1 Failure`: Position-based failure mode that holds position and altitude.
 - `L1 Altitude Failure`: Altitude-based failure mode with manual roll/pitch and
   throttle-controlled climb rate.
@@ -38,7 +39,7 @@ PX4-Autopilot/             PX4 source submodule when present on the branch
 Clone the branch required for the test:
 
 ```bash
-git clone --recurse-submodules -b sitl https://github.com/Edwin-Shao/Ardupoilt-to-PX4.git
+git clone --recurse-submodules -b sitl https://github.com/Edwin-Shao/L1Quad-Motor-Degradation.git
 ```
 
 For HITL, replace `sitl` with `hitl`. Copy the two modules into
@@ -48,8 +49,8 @@ then apply the matching patch from `patches/`.
 The current Ubuntu workspaces are:
 
 ```text
-SITL: /home/edwin/PX4-Autopilot-v1.17.0
-HITL: /home/edwin/PX4-Autopilot-v1.17.0-HITL
+SITL: /home/edwin/UNNC/L1Quad-Motor-Degradation/PX4-Autopilot-v1.17.0
+HITL: /home/edwin/UNNC/L1Quad/PX4-Autopilot-v1.17.0-HITL
 ```
 
 See [`指导.txt`](指导.txt) for the tested commands, jMAVSim startup order,

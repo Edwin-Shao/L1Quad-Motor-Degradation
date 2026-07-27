@@ -129,11 +129,9 @@
 +	"L1 Failure",
 --- a/ROMFS/px4fmu_common/init.d/rc.mc_apps
 +++ b/ROMFS/px4fmu_common/init.d/rc.mc_apps
-@@ -17,0 +18,16 @@
+@@ -17,0 +18,14 @@
 +if param compare L1_FAIL_EN 1
 +then
-+	param set SYS_FAILURE_EN 1
-+	param set CA_FAILURE_MODE 1
 +	param set SIH_MASS 0.62
 +	param set SIH_IXX 0.002016
 +	param set SIH_IYY 0.001827
