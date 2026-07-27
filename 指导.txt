@@ -48,7 +48,11 @@ l1_adaptive_control status
 l1_adaptive_control start
 
 
-三、准备 QGC Joystick
+三、选择控制方式
+
+只使用 pxh 终端执行起飞和模式切换时，不需要连接 Joystick 或 RC。
+
+如需使用 QGC Joystick：
 
 1. 打开 QGroundControl 并连接 SITL。
 2. 进入 Vehicle Setup -> Joystick。
@@ -56,11 +60,11 @@ l1_adaptive_control start
 4. 确认油门、横滚、俯仰和偏航通道正常。
 5. 油门保持中位，所有摇杆回中。
 
-检查 PX4 已收到有效手动输入：
+可用以下命令检查手动输入：
 
 listener manual_control_setpoint 1
 
-应看到：
+使用 Joystick 时应看到：
 
 valid: True
 
@@ -109,6 +113,7 @@ Motor 1 failure scaling active (80% remaining)
 2. 不需要手动停止 mc_rate_control。飞行模式会自动禁止原生角速度控制器
    发布输出，退出模式后也会自动恢复。
 3. 本模式保留位置、高度和 yaw 控制，不主动释放 yaw。
+4. 从 pxh 终端切换该模式时不要求 Joystick 或 RC 输入。
 
 
 六、检查悬停结果
@@ -250,10 +255,10 @@ JINV_XX、JINV_YY、JINV_ZZ 分别为三个惯量的倒数。
 
 检查：
 
-listener manual_control_setpoint 1
 listener vehicle_local_position 1
 
-必须有有效手动输入和有效本地位置。L1 Failure 不能直接用于解锁。
+必须先解锁并正常起飞，而且需要有效本地位置。终端切换 L1 Failure
+不要求有效手动输入；该模式仍不能直接用于解锁。
 
 
 二、切换后没有 80% 提示

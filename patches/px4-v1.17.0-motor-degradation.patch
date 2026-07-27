@@ -99,6 +99,39 @@ diff --git a/boards/px4/sitl/test.px4board b/boards/px4/sitl/test.px4board
  CONFIG_BOARD_NOLOCKSTEP=y
  CONFIG_DRIVERS_DISTANCE_SENSOR_LIGHTWARE_LASER_SERIAL=y
 +CONFIG_MODULES_L1_ADAPTIVE_CONTROL=y
+diff --git a/src/modules/commander/ModeUtil/mode_requirements.cpp b/src/modules/commander/ModeUtil/mode_requirements.cpp
+--- a/src/modules/commander/ModeUtil/mode_requirements.cpp
++++ b/src/modules/commander/ModeUtil/mode_requirements.cpp
+@@ -88,7 +88,6 @@ void getModeRequirements(uint8_t vehicle_type, failsafe_flags_s &flags)
+ 	setRequirement(vehicle_status_s::NAVIGATION_STATE_L1_FAILURE, flags.mode_req_attitude);
+ 	setRequirement(vehicle_status_s::NAVIGATION_STATE_L1_FAILURE, flags.mode_req_local_alt);
+ 	setRequirement(vehicle_status_s::NAVIGATION_STATE_L1_FAILURE, flags.mode_req_local_position_relaxed);
+-	setRequirement(vehicle_status_s::NAVIGATION_STATE_L1_FAILURE, flags.mode_req_manual_control);
+	// Enter only after a normal takeoff; never arm with a motor already disabled.
+	setRequirement(vehicle_status_s::NAVIGATION_STATE_L1_FAILURE, flags.mode_req_prevent_arming);
+ 
+diff --git a/src/modules/commander/ModeUtil/control_mode.cpp b/src/modules/commander/ModeUtil/control_mode.cpp
+--- a/src/modules/commander/ModeUtil/control_mode.cpp
++++ b/src/modules/commander/ModeUtil/control_mode.cpp
+@@ -85,7 +85,6 @@ void getVehicleControlMode(uint8_t nav_state, vehicle_control_mode_s &vehicle_co
+ 		break;
+ 
+ 	case vehicle_status_s::NAVIGATION_STATE_L1_FAILURE:
+-		vehicle_control_mode.flag_control_manual_enabled = true;
+ 		vehicle_control_mode.flag_control_position_enabled = true;
+ 		vehicle_control_mode.flag_control_velocity_enabled = true;
+ 		vehicle_control_mode.flag_control_altitude_enabled = true;
+diff --git a/src/modules/flight_mode_manager/FlightModeManager.cpp b/src/modules/flight_mode_manager/FlightModeManager.cpp
+--- a/src/modules/flight_mode_manager/FlightModeManager.cpp
++++ b/src/modules/flight_mode_manager/FlightModeManager.cpp
+@@ -205,7 +205,6 @@ bool FlightModeManager::start_flight_task()
+ 
+ 	// Manual position control
+ 	if ((_vehicle_status_sub.get().nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL)
+-	    || (_vehicle_status_sub.get().nav_state == vehicle_status_s::NAVIGATION_STATE_L1_FAILURE)
+ 	    || task_failure) {
+ 		found_some_task = true;
+ 		FlightTaskError error = FlightTaskError::NoError;
 diff --git a/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500 b/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500
 --- a/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500
 +++ b/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500
