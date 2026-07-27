@@ -1,0 +1,174 @@
+diff --git a/src/modules/control_allocator/ControlAllocator.cpp b/src/modules/control_allocator/ControlAllocator.cpp
+--- a/src/modules/control_allocator/ControlAllocator.cpp
++++ b/src/modules/control_allocator/ControlAllocator.cpp
+@@ -45,6 +45,7 @@
+ #include <circuit_breaker/circuit_breaker.h>
+ #include <mathlib/math/Limits.hpp>
+ #include <mathlib/math/Functions.hpp>
++#include <cmath>
+ 
+ using namespace matrix;
+ using namespace time_literals;
+@@ -339,6 +340,18 @@ void ControlAllocator::Run()
+ 		if (_vehicle_status_sub.update(&vehicle_status)) {
+ 
+ 			_armed = vehicle_status.arming_state == vehicle_status_s::ARMING_STATE_ARMED;
++			const bool l1_failure_mode_active =
++				vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_L1_FAILURE
++				|| vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_L1_FAILURE_ALT;
++
++			if (l1_failure_mode_active != _l1_failure_mode_active) {
++				_l1_failure_mode_active = l1_failure_mode_active;
++				PX4_WARN("Motor 1 failure scaling %s (%.0f%% remaining)",
++					 _l1_failure_mode_active ? "active" : "inactive",
++					 (double)(_l1_failure_mode_active
++						  ? math::constrain(_param_l1_mot1_scale.get(), 0.f, 1.f) * 100.f
++						  : 100.f));
++			}
+ 
+ 			ActuatorEffectiveness::FlightPhase flight_phase{ActuatorEffectiveness::FlightPhase::HOVER_FLIGHT};
+ 
+@@ -687,6 +700,11 @@ void ControlAllocator::publishActuatorControls()
+ 
+ 		if (stopped_motors & (1u << motors_idx)) {
+ 			actuator_motors.control[motors_idx] = NAN;
++
++		} else if (_armed && _l1_failure_mode_active && motors_idx == 0
++			   && PX4_ISFINITE(actuator_motors.control[motors_idx])) {
++			const float motor_1_thrust_scale = math::constrain(_param_l1_mot1_scale.get(), 0.f, 1.f);
++			actuator_motors.control[motors_idx] *= sqrtf(motor_1_thrust_scale);
+ 		}
+ 
+ 		++actuator_idx_matrix[selected_matrix];
+@@ -847,6 +865,12 @@ int ControlAllocator::print_status()
+ 			 _handled_motor_failure_bitmask);
+ 	}
+ 
++	PX4_INFO("Motor 1 failure scaling: %s, %.0f%% remaining",
++		 _l1_failure_mode_active ? "active" : "inactive",
++		 (double)(_l1_failure_mode_active
++			  ? math::constrain(_param_l1_mot1_scale.get(), 0.f, 1.f) * 100.f
++			  : 100.f));
++
+ 	// Print perf
+ 	perf_print_counter(_loop_perf);
+ 
+diff --git a/src/modules/control_allocator/ControlAllocator.hpp b/src/modules/control_allocator/ControlAllocator.hpp
+--- a/src/modules/control_allocator/ControlAllocator.hpp
++++ b/src/modules/control_allocator/ControlAllocator.hpp
+@@ -206,6 +206,7 @@ private:
+ 	perf_counter_t	_loop_perf;			/**< loop duration performance counter */
+ 
+ 	bool _armed{false};
++	bool _l1_failure_mode_active{false};
+ 	hrt_abstime _last_run{0};
+ 	hrt_abstime _timestamp_sample{0};
+ 	hrt_abstime _last_status_pub{0};
+@@ -218,7 +219,8 @@ private:
+ 		(ParamInt<px4::params::CA_AIRFRAME>) _param_ca_airframe,
+ 		(ParamInt<px4::params::CA_METHOD>) _param_ca_method,
+ 		(ParamInt<px4::params::CA_FAILURE_MODE>) _param_ca_failure_mode,
+-		(ParamInt<px4::params::CA_R_REV>) _param_r_rev
++		(ParamInt<px4::params::CA_R_REV>) _param_r_rev,
++		(ParamFloat<px4::params::L1_MOT1_SCALE>) _param_l1_mot1_scale
+ 	)
+ 
+ };
+diff --git a/src/modules/commander/Commander.cpp b/src/modules/commander/Commander.cpp
+--- a/src/modules/commander/Commander.cpp
++++ b/src/modules/commander/Commander.cpp
+@@ -380,6 +380,14 @@ int Commander::custom_command(int argc, char *argv[])
+ 				send_vehicle_command(vehicle_command_s::VEHICLE_CMD_DO_SET_MODE, 1, PX4_CUSTOM_MAIN_MODE_POSCTL,
+ 						     PX4_CUSTOM_SUB_MODE_POSCTL_SLOW);
+ 
++			} else if (!strcmp(argv[1], "l1_failure")) {
++				send_vehicle_command(vehicle_command_s::VEHICLE_CMD_DO_SET_MODE, 1, PX4_CUSTOM_MAIN_MODE_POSCTL,
++						     PX4_CUSTOM_SUB_MODE_POSCTL_L1_FAILURE);
++
++			} else if (!strcmp(argv[1], "l1_failure_alt")) {
++				send_vehicle_command(vehicle_command_s::VEHICLE_CMD_DO_SET_MODE, 1, PX4_CUSTOM_MAIN_MODE_ALTCTL,
++						     PX4_CUSTOM_SUB_MODE_ALTCTL_L1_FAILURE);
++
+ 			} else if (!strcmp(argv[1], "altitude_cruise")) {
+ 				send_vehicle_command(vehicle_command_s::VEHICLE_CMD_DO_SET_MODE, 1, PX4_CUSTOM_MAIN_MODE_ALTITUDE_CRUISE);
+ 
+diff --git a/boards/px4/sitl/test.px4board b/boards/px4/sitl/test.px4board
+--- a/boards/px4/sitl/test.px4board
++++ b/boards/px4/sitl/test.px4board
+@@ -1,2 +1,3 @@
+ CONFIG_BOARD_NOLOCKSTEP=y
+ CONFIG_DRIVERS_DISTANCE_SENSOR_LIGHTWARE_LASER_SERIAL=y
++CONFIG_MODULES_L1_ADAPTIVE_CONTROL=y
+diff --git a/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500 b/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500
+--- a/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500
++++ b/ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500
+@@ -15,37 +15,45 @@ param set-default MC_ROLLRATE_K 1.0
+ 
+ param set-default CA_AIRFRAME 0
+ param set-default CA_ROTOR_COUNT 4
++param set-default CA_FAILURE_MODE 1
++param set-default COM_ACT_FAIL_ACT 0
+ 
+-param set-default CA_ROTOR0_PX 0.13
+-param set-default CA_ROTOR0_PY 0.22
+-param set-default CA_ROTOR0_KM  0.05
+-
+-param set-default CA_ROTOR1_PX -0.13
+-param set-default CA_ROTOR1_PY -0.20
+-param set-default CA_ROTOR1_KM  0.05
+-
+-param set-default CA_ROTOR2_PX 0.13
+-param set-default CA_ROTOR2_PY -0.22
+-param set-default CA_ROTOR2_KM -0.05
+-
+-param set-default CA_ROTOR3_PX -0.13
+-param set-default CA_ROTOR3_PY 0.20
+-param set-default CA_ROTOR3_KM -0.05
++# Keep the L1 controller active throughout motor-degradation tests.
++param set-default FD_ACT_EN 0
++param set-default FD_ESCS_EN 0
++param set-default FD_FAIL_R 0
++param set-default FD_FAIL_P 0
++
++param set-default CA_ROTOR0_PX 0.174
++param set-default CA_ROTOR0_PY 0.174
++param set-default CA_ROTOR0_KM  0.016
++
++param set-default CA_ROTOR1_PX -0.174
++param set-default CA_ROTOR1_PY -0.174
++param set-default CA_ROTOR1_KM  0.016
++
++param set-default CA_ROTOR2_PX 0.174
++param set-default CA_ROTOR2_PY -0.174
++param set-default CA_ROTOR2_KM -0.016
++
++param set-default CA_ROTOR3_PX -0.174
++param set-default CA_ROTOR3_PY 0.174
++param set-default CA_ROTOR3_KM -0.016
+ 
+ param set-default SIM_GZ_EC_FUNC1 101
+ param set-default SIM_GZ_EC_FUNC2 102
+ param set-default SIM_GZ_EC_FUNC3 103
+ param set-default SIM_GZ_EC_FUNC4 104
+ 
+-param set-default SIM_GZ_EC_MIN1 150
+-param set-default SIM_GZ_EC_MIN2 150
+-param set-default SIM_GZ_EC_MIN3 150
+-param set-default SIM_GZ_EC_MIN4 150
+-
+-param set-default SIM_GZ_EC_MAX1 1000
+-param set-default SIM_GZ_EC_MAX2 1000
+-param set-default SIM_GZ_EC_MAX3 1000
+-param set-default SIM_GZ_EC_MAX4 1000
++param set-default SIM_GZ_EC_MIN1 0
++param set-default SIM_GZ_EC_MIN2 0
++param set-default SIM_GZ_EC_MIN3 0
++param set-default SIM_GZ_EC_MIN4 0
++
++param set-default SIM_GZ_EC_MAX1 1250
++param set-default SIM_GZ_EC_MAX2 1250
++param set-default SIM_GZ_EC_MAX3 1250
++param set-default SIM_GZ_EC_MAX4 1250
+ 
+ param set-default MPC_THR_HOVER 0.60
+ param set-default NAV_DLL_ACT 2

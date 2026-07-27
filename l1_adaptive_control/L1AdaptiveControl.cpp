@@ -33,9 +33,6 @@ static constexpr float MAX_L1_THRUST_N = VEHICLE_MASS_KG * GRAVITY_MSS * 0.35f;
 static constexpr float MAX_L1_ROLL_PITCH_MOMENT_NM = 0.35f;
 static constexpr float MAX_L1_YAW_MOMENT_NM = 0.20f;
 static constexpr hrt_abstime MANUAL_CONTROL_TIMEOUT_US = 500000;
-static constexpr float MOTOR_FAILURE_SWITCH_LOW = 0.25f;
-static constexpr float MOTOR_FAILURE_SWITCH_HIGH = 0.5f;
-static constexpr uint8_t FAILED_MOTOR_INSTANCE = 1;
 
 float dot3(const float a[3], const float b[3])
 {
@@ -140,7 +137,7 @@ perf_count(_loop_interval_perf);
 
 update_subscriptions();
 update_internal_state();
-update_manual_motor_failure_switch();
+update_failure_mode();
 
 apply_trajectory_command();
 update_trajectory_input();
@@ -171,6 +168,10 @@ if (_vehicle_attitude_sub.update(&_vehicle_attitude)) {
 _has_attitude = true;
 }
 
+if (_vehicle_attitude_setpoint_sub.update(&_vehicle_attitude_setpoint)) {
+_has_attitude_setpoint = true;
+}
+
 if (_vehicle_angular_velocity_sub.update(&_vehicle_angular_velocity)) {
 _has_angular_velocity = true;
 }
@@ -180,19 +181,6 @@ _has_manual_control_setpoint = true;
 }
 
 _input_rc_sub.update(&_input_rc);
-
-if (_failure_detector_status_sub.update(&_failure_detector_status)) {
-	const bool motor_failure_active = _failure_detector_status.motor_failure_mask != 0
-					 || _failure_detector_status.motor_stop_mask != 0;
-
-	if (motor_failure_active != _motor_failure_active) {
-		_motor_failure_active = motor_failure_active;
-		reset_l1_adaptive_state();
-		PX4_WARN("motor-out mode %s: yaw control %s",
-			  _motor_failure_active ? "active" : "inactive",
-			  _motor_failure_active ? "released" : "restored");
-	}
-}
 
 if (_vehicle_status_sub.update(&_vehicle_status)) {
 _has_vehicle_status = true;
@@ -259,12 +247,13 @@ _trajectory_input.current_position_ned[i] = _state.position_ned[i];
 _trajectory_input.current_yaw = yaw_from_quat_body_to_ned(_state.quat_body_to_ned);
 
 _trajectory_input.state_valid_for_control = _state_valid_for_control;
-_trajectory_input.armed = _state.armed;
+_trajectory_input.armed = _state.armed && _failure_mode_selected;
 _trajectory_input.failsafe = _state.failsafe;
 _trajectory_input.nav_state = _state.nav_state;
+_trajectory_input.initialize_in_hover = true;
 
 update_manual_height_control_input();
-_trajectory_input.manual_height_control_enabled = _rc_height_control_enabled.load();
+_trajectory_input.manual_height_control_enabled = _failure_mode_selected || _rc_height_control_enabled.load();
 _trajectory_input.manual_height_control_valid = _manual_height_control_valid;
 _trajectory_input.manual_height_stick = _manual_height_stick;
 }
@@ -291,7 +280,7 @@ void L1AdaptiveControl::update_manual_height_control_input()
 	_manual_height_control_valid = false;
 	_manual_height_stick = 0.f;
 
-	if (!_rc_height_control_enabled.load()) {
+	if (!_failure_mode_selected && !_rc_height_control_enabled.load()) {
 		return;
 	}
 
@@ -319,67 +308,31 @@ void L1AdaptiveControl::update_manual_height_control_input()
 	}
 }
 
-void L1AdaptiveControl::publish_motor_failure_command(uint8_t failure_type)
+void L1AdaptiveControl::update_failure_mode()
 {
-	vehicle_command_s command{};
-	command.timestamp = hrt_absolute_time();
-	command.command = vehicle_command_s::VEHICLE_CMD_INJECT_FAILURE;
-	command.param1 = static_cast<float>(vehicle_command_s::FAILURE_UNIT_SYSTEM_MOTOR);
-	command.param2 = static_cast<float>(failure_type);
-	command.param3 = static_cast<float>(FAILED_MOTOR_INSTANCE);
-	_vehicle_command_pub.publish(command);
-}
+	const bool position_selected = _state.nav_state == vehicle_status_s::NAVIGATION_STATE_L1_FAILURE;
+	const bool altitude_selected = _state.nav_state == vehicle_status_s::NAVIGATION_STATE_L1_FAILURE_ALT;
+	const bool selected = position_selected || altitude_selected;
+	const bool mode_changed = selected != _failure_mode_selected
+				  || altitude_selected != _altitude_failure_mode_selected;
 
-void L1AdaptiveControl::update_manual_motor_failure_switch()
-{
-	const hrt_abstime now_us = hrt_absolute_time();
-	const bool input_valid = _has_manual_control_setpoint
-				 && _manual_control_setpoint.valid
-				 && PX4_ISFINITE(_manual_control_setpoint.aux1)
-				 && now_us - _manual_control_setpoint.timestamp_sample <= MANUAL_CONTROL_TIMEOUT_US;
-
-	if (!input_valid) {
-		_motor_failure_switch_ready = false;
-		return;
-	}
-
-	const float aux1 = _manual_control_setpoint.aux1;
-
-	if (!_state.armed) {
-		if (_motor_failure_switch_high && aux1 < MOTOR_FAILURE_SWITCH_LOW) {
-			publish_motor_failure_command(vehicle_command_s::FAILURE_TYPE_OK);
-			_motor_failure_switch_high = false;
-		}
-
-		_motor_failure_switch_ready = false;
-		return;
-	}
-
-	if (!_motor_failure_switch_ready) {
-		if (aux1 < MOTOR_FAILURE_SWITCH_LOW) {
-			_motor_failure_switch_ready = true;
-			_motor_failure_switch_high = false;
-			PX4_INFO("AUX1 motor failure switch ready");
-		}
-
-		return;
-	}
-
-	if (!_motor_failure_switch_high && aux1 > MOTOR_FAILURE_SWITCH_HIGH) {
-		publish_motor_failure_command(vehicle_command_s::FAILURE_TYPE_OFF);
-		_motor_failure_switch_high = true;
-		PX4_WARN("Motor 1 failure requested by AUX1");
-
-	} else if (_motor_failure_switch_high && aux1 < MOTOR_FAILURE_SWITCH_LOW) {
-		publish_motor_failure_command(vehicle_command_s::FAILURE_TYPE_OK);
-		_motor_failure_switch_high = false;
-		PX4_INFO("Motor 1 restore requested by AUX1");
+	if (mode_changed) {
+		_failure_mode_selected = selected;
+		_altitude_failure_mode_selected = altitude_selected;
+		_trajectory_generator.reset();
+		reset_l1_adaptive_state();
+		PX4_WARN("L1 failure mode %s",
+			  !selected ? "left" : (altitude_selected ? "altitude selected" : "position selected"));
 	}
 }
 
 void L1AdaptiveControl::update_controller_input()
 {
 _controller_input.timestamp_us = _state.timestamp_us;
+_controller_input.manual_tilt_enabled = false;
+_controller_input.manual_desired_body_z_axis_ned[0] = 0.f;
+_controller_input.manual_desired_body_z_axis_ned[1] = 0.f;
+_controller_input.manual_desired_body_z_axis_ned[2] = 1.f;
 
 for (int i = 0; i < 3; i++) {
 _controller_input.position_ned[i] = _state.position_ned[i];
@@ -397,21 +350,31 @@ for (int i = 0; i < 4; i++) {
 _controller_input.quat_body_to_ned[i] = _state.quat_body_to_ned[i];
 }
 
-// A quadrotor with one failed motor cannot independently control thrust and
-// all three moments. Follow the current heading and command no yaw moment so
-// the remaining motors can prioritize height, roll and pitch.
-_controller_input.target_yaw = _motor_failure_active
-			       ? yaw_from_quat_body_to_ned(_state.quat_body_to_ned)
-			       : _trajectory_output.yaw;
-_controller_input.target_yaw_rate = _trajectory_output.yaw_rate;
-_controller_input.target_yaw_accel = _trajectory_output.yaw_accel;
+if (_altitude_failure_mode_selected && _has_attitude_setpoint) {
+	const hrt_abstime now_us = hrt_absolute_time();
+	const bool attitude_setpoint_valid =
+		now_us - _vehicle_attitude_setpoint.timestamp <= MANUAL_CONTROL_TIMEOUT_US
+		&& PX4_ISFINITE(_vehicle_attitude_setpoint.q_d[0])
+		&& PX4_ISFINITE(_vehicle_attitude_setpoint.q_d[1])
+		&& PX4_ISFINITE(_vehicle_attitude_setpoint.q_d[2])
+		&& PX4_ISFINITE(_vehicle_attitude_setpoint.q_d[3]);
 
-if (_motor_failure_active) {
-	_controller_input.target_yaw_rate = 0.f;
-	_controller_input.target_yaw_accel = 0.f;
+	if (attitude_setpoint_valid) {
+		float manual_rotation[3][3]{};
+		quat_to_rotation_matrix_body_to_ned(_vehicle_attitude_setpoint.q_d, manual_rotation);
+		get_matrix_column(manual_rotation, 2, _controller_input.manual_desired_body_z_axis_ned);
+
+		if (_controller_input.manual_desired_body_z_axis_ned[2] > 0.5f) {
+			_controller_input.manual_tilt_enabled = true;
+		}
+	}
 }
 
-_controller_input.yaw_control_enabled = !_motor_failure_active;
+// This controllable-failure mode retains yaw control.
+_controller_input.target_yaw = _trajectory_output.yaw;
+_controller_input.target_yaw_rate = _trajectory_output.yaw_rate;
+_controller_input.target_yaw_accel = _trajectory_output.yaw_accel;
+_controller_input.yaw_control_enabled = true;
 
 _controller_input.state_valid_for_control = _state_valid_for_control && _trajectory_output.valid;
 _controller_input.armed = _state.armed;
@@ -442,7 +405,8 @@ void L1AdaptiveControl::run_l1_adaptive_augmentation()
 		_combined_thrust_moment[i] = 0.f;
 	}
 
-	if (!_geometric_output.valid || !_state_valid_for_control || !_state.armed || _state.failsafe) {
+	if (!_failure_mode_selected || !_geometric_output.valid || !_state_valid_for_control || !_state.armed
+	    || _state.failsafe) {
 		reset_l1_adaptive_state();
 		return;
 	}
@@ -454,7 +418,7 @@ void L1AdaptiveControl::run_l1_adaptive_augmentation()
 		_geometric_output.thrust_newton,
 		_geometric_output.moment_newton_meter[0],
 		_geometric_output.moment_newton_meter[1],
-		_motor_failure_active ? 0.f : _geometric_output.moment_newton_meter[2]
+		_geometric_output.moment_newton_meter[2]
 	};
 
 	if (!_l1_state.initialized) {
@@ -602,12 +566,6 @@ void L1AdaptiveControl::run_l1_adaptive_augmentation()
 		_l1_state.lpf1_prev[i] = lpf1[i];
 		_l1_state.lpf2_prev[i] = lpf2[i];
 		_combined_thrust_moment[i] = baseline_thrust_moment[i] + _l1_output_thrust_moment[i];
-	}
-
-	if (_motor_failure_active) {
-		_l1_output_thrust_moment[3] = 0.f;
-		_l1_state.adaptive_thrust_moment_prev[3] = 0.f;
-		_combined_thrust_moment[3] = 0.f;
 	}
 
 	sigma_unmatched[0] = math::constrain(sigma_unmatched[0], -MAX_L1_THRUST_N, MAX_L1_THRUST_N);

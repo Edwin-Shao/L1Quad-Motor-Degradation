@@ -1,283 +1,300 @@
-L1Quad SITL 快速操作
+PX4 v1.17.0 单电机动力削弱 SITL 操作指导
 
-1. 启动仿真
+本项目当前只在 Gazebo Harmonic SITL 中验证。所有代码提交到新仓库的
+sitl 分支。L1_MOT1_SCALE 默认值为 0.8，表示 Motor 1 保留 80% 推力。
 
-cd ~/PX4-Autopilot-v1.17.0
-make px4_sitl gz_x500
-
-
-2. 出现 pxh> 后，直接复制以下命令
-
-param set CA_FAILURE_MODE 1
-mc_rate_control stop
-l1_adaptive_control start
-l1_adaptive_control rc_control enable
-commander arm -f
-
-飞机会自动起飞到约 1 m 并悬停。
+==================== 第一部分：操作步骤 ====================
 
 
-3. 飞机稳定悬停后，在 pxh> 输入
+一、准备源码
 
-l1_keyboard_throttle start
+以下命令假设终端位于本仓库根目录。仓库可以放在任意位置。
 
-进入键盘控制后，按键不需要回车：
+首次下载：
 
-w          上升
-s          下降
-x 或空格   保持当前高度
-0          Motor 1 失效
-r          恢复 Motor 1
-q          退出键盘控制，返回 pxh>
+git clone --recurse-submodules \
+  https://github.com/Edwin-Shao/L1Quad-Motor-Degradation.git \
+  ./L1Quad-Motor-Degradation
 
-单电机失效后飞机允许绕 yaw 旋转和少量水平漂移，主要观察是否能避免迅速翻落并尽量保持高度。
-
-
-4. 结束仿真
-
-如果还在键盘控制中，先按 q，然后在 pxh> 输入：
-
-shutdown
-
-
-5. 使用 QGC Joystick 时
-
-出现 pxh> 后复制：
-
-param set COM_RC_IN_MODE 2
-param set CA_FAILURE_MODE 1
-mc_rate_control stop
-l1_adaptive_control start
-l1_adaptive_control rc_control enable
-commander arm -f
-
-使用 QGC Joystick 时不要启动 l1_keyboard_throttle。
-
-在 QGC Joystick 通道设置中，把一个两段拨杆映射到 AUX1：
-
-  AUX1 低位（QGC Joystick 约 0，真机 RC 约 -1）  Motor 1 正常
-  AUX1 高位（约 +1）  Motor 1 失效
-
-起飞前先把 AUX1 放在低位。解锁后看到 AUX1 motor failure switch ready，
-再拨到高位注入故障；拨回低位恢复 Motor 1。
-
-首次使用时先不要起飞，执行 listener manual_control_setpoint 5，确认拨杆能让
-QGC Joystick 的 aux1 在约 0 和 +1 之间切换；真机 RC 通常在约 -1 和 +1 之间切换。
-
-
-==================== 以下内容仅在安装或排错时查看 ====================
-
-
-6. 首次安装或 sitl 分支更新后同步代码
-
-仓库：
-
-cd ~/UNNC/L1Quad/Ardupoilt-to-PX4
-
-确认使用仿真分支：
-
-git branch --show-current
-
-正常应显示：
-
-sitl
-
-如果不是 sitl：
-
+cd ./L1Quad-Motor-Degradation
 git switch sitl
+git submodule update --init --recursive
 
-将仓库代码和补丁安装到 PX4：
+将控制器和 PX4 集成补丁安装到子模块：
 
-./scripts/install_sitl.sh ~/PX4-Autopilot-v1.17.0
+./scripts/install_sitl.sh ./PX4-Autopilot
 
-只编译、不启动仿真：
+编译：
 
-cd ~/PX4-Autopilot-v1.17.0
-make px4_sitl_default
-
-安装脚本会复制两个 L1 模块、Gazebo 电机故障插件，并应用 Harmonic、
-x500 电机失效和 PX4 控制分配补丁。补丁已经应用时不会重复应用。
-
-main 是真机开发分支，不要把 main 直接安装到当前 Ubuntu SITL 目录。
+make -C ./PX4-Autopilot px4_sitl_default
 
 
-7. 基础悬停的工作原理
+二、启动 Gazebo
 
-L1 模块以约 250 Hz 运行，读取：
+在仓库根目录运行：
 
-  vehicle_local_position
-  vehicle_attitude
-  vehicle_angular_velocity
+make -C ./PX4-Autopilot px4_sitl gz_x500
 
-启动后的控制顺序：
+等待 Gazebo 出现 x500，并在终端看到：
 
-  记录当前起飞位置和 yaw
-      ↓
-  2 秒内上升到相对高度 1 m
-      ↓
-  几何控制器计算总推力和 roll/pitch/yaw 力矩
-      ↓
-  L1 自适应控制叠加扰动补偿
-      ↓
-  发布 vehicle_thrust_setpoint 和 vehicle_torque_setpoint
-      ↓
-  PX4 ControlAllocator 计算四个电机输出
+pxh>
 
-正常悬停时控制完整位置和姿态。RC、QGC Joystick 和键盘只改变目标高度，
-不会绕过几何控制器直接改变电机输出。
+检查 L1 模块已自动启动：
 
+l1_adaptive_control status
 
-8. 单电机失效的工作原理
+如果显示 not running：
 
-按键盘 0 或把 Joystick AUX1 拨到高位后，模块向 PX4 发布：
-
-  VEHICLE_CMD_INJECT_FAILURE
-
-PX4 内部处理顺序：
-
-  FailureInjector 设置 Motor 1 停转
-      ↓
-  FailureDetector 发布 motor_stop_mask / motor_failure_mask
-      ↓
-  L1 控制器进入 motor-out 模式并重置自适应状态
-      ↓
-  ControlAllocator 移除故障电机
-      ↓
-  控制器放弃 yaw，剩余三个电机优先控制推力、roll 和 pitch
-
-三个电机无法同时独立控制总推力、roll、pitch 和 yaw，所以故障后必须放弃
-yaw。飞机持续旋转属于预期现象。
-
-故障模式还会暂时放弃严格水平位置保持，因此允许少量水平漂移。目标是避免
-快速翻落并尽可能保持高度，不是保持原来的机头方向和精确位置。
-
-
-9. 故障测试前后的检查
-
-故障前检查：
-
-param show CA_FAILURE_MODE
-listener failure_detector_status 1
-
-正常应为：
-
-  CA_FAILURE_MODE = 1
-  motor_failure_mask = 0
-  motor_stop_mask = 0
-
-按 0 或把 AUX1 拨到高位后，至少一个 motor mask 应变为非零，并看到类似提示：
-
-  motor-out mode active
-  yaw control released
-
-按 r 或把 AUX1 拨回低位后，mask 应恢复为零，并看到 yaw control restored。
-
-键盘模块运行时 pxh> 被占用。需要同时查看 topic 时，在第二个终端执行：
-
-cd ~/PX4-Autopilot-v1.17.0
-build/px4_sitl_default/bin/px4-listener failure_detector_status 1
-
-
-10. 故障后迅速翻落的排查顺序
-
-不要一次修改多个参数，按以下顺序检查：
-
-1. 确认 CA_FAILURE_MODE=1；
-2. 确认按 0 或拨高 AUX1 后 motor_stop_mask 或 motor_failure_mask 非零；
-3. 确认 Gazebo 中 Motor 1 实际停转；
-4. 确认控制器提示 yaw control released；
-5. 确认其余三个电机没有全部长期饱和；
-6. 确认 sitl 分支的安装脚本和补丁已经应用；
-7. 最后才逐步调整 roll/pitch 的 KR 和 KO。
-
-当前 x500 仿真参考值：
-
-  VEHICLE_MASS_KG = 2.0643
-  KR_X = KR_Y = 1.0
-  KO_X = KO_Y = 0.3
-  SIM_GZ_EC_MAX1~4 = 1250
-
-这些数值只适用于当前 x500 仿真。
-
-
-11. 常见启动信息
-
-gz_frame_id 警告：
-
-Gazebo/SDF 解析器把 PX4 的扩展字段作为子元素复制。只要传感器正常、EKF
-恢复且能够起飞，可以忽略。
-
-LED: open /dev/led0 failed：
-
-SITL 没有真实飞控 LED，可以忽略。
-
-Preflight Fail: ekf2 missing data：
-
-刚启动时可能短暂出现。先等待 Gazebo 传感器和 EKF 初始化；如果持续存在，
-再检查 Gazebo 是否正常运行。
-
-Preflight Fail: system power unavailable：
-
-SITL 没有真实电源模块，通常不影响 commander arm -f 测试。
-
-Preflight Fail: No connection to the GCS：
-
-未连接 QGC 时会出现。连接 QGC 后通常消失。
-
-MAVLink only on localhost：
-
-这是信息提示，表示 MAVLink 默认只监听本机，不是错误。
-
-
-12. 无法起飞或键盘无反应
-
-无法起飞：
-
-确认执行顺序为：
-
-mc_rate_control stop
 l1_adaptive_control start
+
+
+三、准备 QGC Joystick
+
+1. 打开 QGroundControl 并连接 SITL。
+2. 进入 Vehicle Setup -> Joystick。
+3. 启用 Joystick，完成摇杆校准。
+4. 确认油门、横滚、俯仰和偏航通道正常。
+5. 油门保持中位，所有摇杆回中。
+
+检查 PX4 已收到有效手动输入：
+
+listener manual_control_setpoint 1
+
+应看到：
+
+valid: True
+
+如果使用真实 RC 接收机进行仿真测试，可改为检查：
+
+listener input_rc 1
+
+
+四、设置 Motor 1 剩余推力
+
+默认 80%：
+
+param set L1_MOT1_SCALE 0.8
+param show L1_MOT1_SCALE
+
+参数含义：
+
+1.0    Motor 1 保留 100% 推力，不削弱
+0.8    Motor 1 保留 80% 推力，默认值
+0.5    Motor 1 保留 50% 推力
+0.0    Motor 1 完全失效
+
+该参数只在 L1 Failure 或 L1 Altitude Failure 模式内生效。
+离开失效模式或锁定后，Motor 1 自动恢复到 100%。
+
+
+五、正常起飞并切入 80% 动力模式
+
+在 pxh> 依次输入：
+
 commander arm -f
+commander takeoff
 
-按 w/s 没反应：
+等待飞机在约 2.5 m 高度稳定悬停，再输入：
 
-确认先执行：
+commander mode l1_failure
 
-l1_adaptive_control rc_control enable
-l1_keyboard_throttle start
+成功时会看到：
 
-并确认当前终端已经进入键盘模块。按键不需要回车。
+L1 failure mode position selected
+Motor 1 failure scaling active (80% remaining)
 
-QGC Joystick 油门不动：
+注意：
 
-检查 Jumper T14 是否选择 USB Joystick (HID)，并在 QGC 的
-Vehicle Setup -> Joystick 中重新校准。T14 通道保持：
-
-  CH1 Ail
-  CH2 Ele
-  CH3 Thr
-  CH4 Rud
+1. 必须先正常起飞并稳定悬停，再切入 L1 Failure。
+2. 不需要手动停止 mc_rate_control。飞行模式会自动禁止原生角速度控制器
+   发布输出，退出模式后也会自动恢复。
+3. 本模式保留位置、高度和 yaw 控制，不主动释放 yaw。
 
 
-13. 仿真专用安全设置
+六、检查悬停结果
 
-sitl 分支为了观察单电机恢复，关闭了部分会立即终止飞行的检查，例如：
+检查模式：
 
-  COM_ACT_FAIL_ACT = 0
-  FD_ACT_EN = 0
-  FD_ESCS_EN = 0
-  FD_FAIL_R = 0
-  FD_FAIL_P = 0
+listener vehicle_status 1
 
-这些参数会让 PX4 在主动制造故障后继续运行控制器，只能用于 SITL。
+L1 Failure 的 nav_state 应为 16。
 
-以下内容不得直接用于真机：
+检查位置和高度：
 
-  commander arm -f
-  上述关闭故障保护的参数
-  x500 的质量和增益
-  SIM_GZ_EC_MIN/MAX
-  Gazebo yawDragCoefficient
+listener vehicle_local_position 1
 
-真机测试前必须重新测量质量、惯量、机臂、电机和螺旋桨参数，并先在拆桨和
-低功率台架条件下验证遥控器拨杆逻辑。
+检查姿态和 yaw：
+
+listener vehicle_attitude 1
+
+检查最终电机输出：
+
+listener actuator_motors 1
+
+检查动力削弱状态：
+
+control_allocator status
+
+应看到：
+
+Motor 1 failure scaling: active, 80% remaining
+
+当前 Gazebo x500 验证结果：
+
+- L1_MOT1_SCALE = 0.8。
+- 切换前后目标高度约 2.48 m。
+- 持续悬停高度约 2.47 至 2.48 m。
+- 高度误差约 0 至 1 cm。
+- roll/pitch 接近 0 度。
+- yaw 保持控制，没有持续旋转。
+- 水平位置只有厘米级波动。
+
+
+七、退出模式和结束仿真
+
+如需返回 Position 模式：
+
+commander mode posctl
+
+确认日志显示：
+
+L1 failure mode left
+Motor 1 failure scaling inactive (100% remaining)
+
+测试结束后锁定：
+
+commander disarm -f
+
+最后在运行仿真的终端按 Ctrl+C。
+
+
+八、使用 QGC 拨杆切换
+
+可以在 QGC Flight Modes 中把一个拨杆位置映射为 L1 Failure。
+
+测试顺序：
+
+1. 安全位置映射为 Position。
+2. 正常解锁、起飞并稳定悬停。
+3. 拨到 L1 Failure。
+4. 检查 80% 动力削弱和悬停状态。
+5. 拨回 Position。
+6. 降落并锁定。
+
+L1 Failure 禁止用于解锁，只能在正常起飞后切入。
+
+
+==================== 第二部分：参数和实现 ====================
+
+
+一、动力比例参数
+
+参数定义：
+
+./l1_adaptive_control/l1_adaptive_control_params.c
+
+参数名：
+
+L1_MOT1_SCALE
+
+Gazebo 的转子推力与电机转速平方成正比。因此 0.8 表示 80% 剩余推力，
+内部电机转速指令使用 sqrt(0.8) 进行缩放。这样不会把 80% 转速误当成
+80% 推力。
+
+
+二、SITL 机体参数
+
+几何控制器：
+
+./l1_adaptive_control/GeometricController.cpp
+
+L1 预测器：
+
+./l1_adaptive_control/L1AdaptiveControl.cpp
+
+两个文件必须使用一致的质量和惯量：
+
+VEHICLE_MASS_KG = 2.0643
+JXX_KGM2 = 0.023
+JYY_KGM2 = 0.023
+JZZ_KGM2 = 0.0459
+
+几何控制增益：
+
+KP = [18.0, 18.0, 27.6]
+KV = [4.0, 4.0, 6.0]
+KR = [1.0, 1.0, 0.092]
+KO = [0.3, 0.3, 0.023]
+
+修改质量或惯量时，必须同时修改上述两个文件。L1AdaptiveControl.cpp 中
+JINV_XX、JINV_YY、JINV_ZZ 分别为三个惯量的倒数。
+
+
+三、yaw 逻辑
+
+本项目的动力削弱模式与原来的单电机完全失效不同。Motor 1 仍保留部分
+控制能力，因此：
+
+- 目标 yaw 保持为切换模式时的轨迹 yaw。
+- yaw rate 和 yaw acceleration 前馈保留。
+- 几何控制器的 yaw 力矩保留。
+- L1 自适应 yaw 补偿保留。
+
+系统不会把 yaw 力矩强制清零。
+
+
+==================== 第三部分：排错 ====================
+
+
+一、无法切入 L1 Failure
+
+检查：
+
+listener manual_control_setpoint 1
+listener vehicle_local_position 1
+
+必须有有效手动输入和有效本地位置。L1 Failure 不能直接用于解锁。
+
+
+二、切换后没有 80% 提示
+
+检查：
+
+param show L1_MOT1_SCALE
+listener vehicle_status 1
+control_allocator status
+
+动力比例只在已解锁且 nav_state 为 16 或 7 时生效。
+
+
+三、切换后明显振荡
+
+检查飞行模式和两个控制器的状态：
+
+listener vehicle_status 1
+l1_adaptive_control status
+mc_rate_control status
+
+`mc_rate_control status` 显示 running 是正常现象；进入 L1 Failure 后，
+飞行模式会使它停止发布控制输出。不要手动停止该模块。
+
+
+四、高度误差接近 1 m
+
+确认 GeometricController.cpp 和 L1AdaptiveControl.cpp 都使用 2.0643 kg
+的 x500 参数。一个文件使用 0.62 kg、另一个使用 2.0643 kg 会造成明显
+高度稳态误差。
+
+
+五、找不到 L1 模块或参数
+
+重新安装并编译：
+
+./scripts/install_sitl.sh ./PX4-Autopilot
+make -C ./PX4-Autopilot px4_sitl_default
+
+
+六、Gazebo 的 gz_frame_id 警告
+
+这是 Gazebo/SDF 版本兼容提示，不影响本项目的控制功能。只要 world ready、
+x500 正常生成并且传感器数据有效，可以继续测试。

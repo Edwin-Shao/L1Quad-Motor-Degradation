@@ -7,7 +7,7 @@
 namespace
 {
 
-static constexpr float kMassKg = 3.0f;
+static constexpr float kMassKg = 2.0643f;
 static constexpr float kGravityMss = 9.80665f;
 
 GeometricController::Input make_hover_input()
